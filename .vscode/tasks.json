@@ -1,0 +1,8 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "발주노트 실행", "type": "npm", "script": "dev", "isBackground": true, "problemMatcher": [], "presentation": { "reveal": "always", "panel": "dedicated" } },
+    { "label": "발주노트 빌드", "type": "npm", "script": "build", "group": { "kind": "build", "isDefault": true }, "problemMatcher": [] },
+    { "label": "발주노트 검사", "type": "npm", "script": "test", "group": "test", "problemMatcher": [] }
+  ]
+}

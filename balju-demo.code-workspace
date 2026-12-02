@@ -1,0 +1,4 @@
+{
+  "folders": [{ "path": "." }],
+  "settings": { "window.title": "발주노트 시연 · ${activeEditorShort}" }
+}
