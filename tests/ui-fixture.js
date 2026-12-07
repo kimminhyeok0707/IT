@@ -9,13 +9,14 @@ import * as modals from '../src/modern-modals.js';
 import * as selectors from '../src/selectors.js';
 import { modernAux } from '../src/modern-aux.js';
 import { parseCsv } from '../src/csv.js';
+import { renderKakaoPreview } from '../src/kakao-preview.js';
 import * as orderLinks from '../src/order-links.js';
 
 export async function openDemo(saved) {
  const w=new Window({url:'http://127.0.0.1:5181/',settings:{disableCSSFileLoading:true,disableJavaScriptFileLoading:true}});
  const errors=[];w.addEventListener('error',event=>errors.push(event.error??event.message));
  w.document.body.innerHTML='<div id="app"></div><dialog id="modal"></dialog><div id="toast" role="status"></div>';
- Object.assign(w,{createStore,isExpiring,parseCsv,modernAux,...data,...views,...modals,...selectors,...orderLinks,structuredClone});
+ Object.assign(w,{createStore,isExpiring,parseCsv,modernAux,renderKakaoPreview,...data,...views,...modals,...selectors,...orderLinks,structuredClone});
  if(saved)w.localStorage.setItem(data.STORAGE_KEY,saved);
  const source=readFileSync(new URL('../src/main.js',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'');
  w.eval(source+'\nwindow.__demoQA={state:()=>store.getState(),store,go,render};');

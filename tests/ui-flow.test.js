@@ -7,7 +7,7 @@ const pending=(app,id)=>app.state().orders.filter(o=>o.ingredientId===id&&o.stat
 async function using(fn){const app=await openDemo();try{await fn(app);assert.equal(app.errors.length,0,app.errors.map(String).join('\n'));}finally{await app.close();}}
 
 test('UI: main menus and auxiliary routes open without runtime errors',()=>using(async a=>{
- for(const page of ['orders','newOrder','inventory','production','waste','tasks','recurring','receipts','recipes','settings','mobile','dashboard']){
+ for(const page of ['orders','inventory','production','waste','tasks','recurring','receipts','recipes','settings','dashboard']){
   await a.navigate(page);assert.ok(a.find('#app').textContent.includes('발주노트'));assert.ok(!a.text().includes('NaN'));
  }
 }));
@@ -54,19 +54,8 @@ test('UI: online order records a pending order without changing stock',()=>using
  await a.fill('[data-order-qty="flour"]',2);await a.click('[data-action="channel-web"][data-id="flour"]');await a.submit('#channel-form');
  assert.equal(ingredient(a,'flour').stock,8);assert.equal(pending(a,'flour')[0].quantity,2);
 }));
-test('UI: multi-item new order recalculates costs and converts pack units',()=>using(async a=>{
- await a.navigate('newOrder');assert.match(a.find('#order-grand-total').textContent,/63,000/);
- await a.click('[data-action="step-order-plus"][data-id="flour"]');assert.match(a.find('#order-grand-total').textContent,/78,000/);
- await a.fill('#new-order-form [name="date"]','2026-11-02');await a.fill('#new-order-form [name="memo"]','문 앞 배송');
- await a.submit('#new-order-form');assert.equal(pending(a,'flour')[0].quantity,15);assert.equal(pending(a,'blueberry')[0].quantity,2);
- assert.equal(pending(a,'flour')[0].arrivalDate,'2026-11-02');assert.equal(pending(a,'flour')[0].memo,'문 앞 배송');
-}));
-test('UI regression: new order summary follows selected arrival date',()=>using(async a=>{
- await a.navigate('newOrder');await a.fill('#new-order-form [name="date"]','2026-11-02');
- assert.match(a.find('.order-summary').textContent,/11월 2일|2026-11-02/);
-}));
 test('UI: weekly production plan saves all seven dates',()=>using(async a=>{
- await a.navigate('production');await a.click('[data-action="production-plan"][data-id="muffin"]');
+ await a.navigate('production');await a.click('[data-action="product"][data-id="muffin"]');await a.click('[data-action="production-plan"][data-id="muffin"]');
  await a.fill('#weekly-plan-form [name="2026-10-30"]',20);await a.submit('#weekly-plan-form');
  assert.equal(a.state().plans.length,7);assert.equal(a.state().plans.find(p=>p.date==='2026-10-30').quantity,20);
  assert.equal(ingredient(a,'butter').stock,1.2);
@@ -80,20 +69,15 @@ test('UI: web waste entry, list filter, edit and pattern-to-plan flow',()=>using
  await a.click('[data-action="waste-product"][data-id="muffin"]');await a.click('[data-page="pattern"]');await a.click('[data-page="plan"]');
  await a.fill('#plan-form [name="quantity"]',20);await a.submit('#plan-form');assert.equal(a.state().plans[0].quantity,20);
 }));
-test('UI: mobile quantity buttons, reason and save update shared waste records',()=>using(async a=>{
- await a.navigate('mobile');await a.click('[data-action="step-waste"][data-id="muffin"]');
- assert.match(a.find('[data-mobile-total]').textContent,/1개.*2,000/);
- a.find('#mobile-waste-form [value="품질 저하"]').checked=true;await a.submit('#mobile-waste-form');
- const w=a.state().waste.find(w=>w.date==='2026-10-29');assert.equal(w.quantity,1);assert.equal(w.reason,'품질 저하');
-}));
 test('UI regression: closing updates recent-week sales and dashboard sales count',()=>using(async a=>{
- await a.navigate('production');await a.click('[data-action="closing"]');await a.fill('#closing-form [name="muffin"]',3);await a.submit('#closing-form');
+ await a.navigate('production');await a.click('[data-action="closing"]');for(const p of a.state().products)await a.fill('#closing-form [name="'+p.id+'"]',p.id==='muffin'?3:0);await a.submit('#closing-form');
  assert.equal(a.state().products.find(p=>p.id==='muffin').sold,19);
+ await a.fill('#period','week');
  const row=[...a.w.document.querySelectorAll('.production-table tbody tr')].find(r=>r.textContent.includes('블루베리머핀'));
  assert.match(row.textContent,/139개/);await a.navigate('dashboard');assert.match(a.find('.overview').textContent,/869개/);
 }));
 test('UI: scheduled orders save and empty production period is usable',()=>using(async a=>{
- await a.navigate('recurring');await a.fill('#recurring-form [name="quantity"]',4);await a.submit('#recurring-form');
+ await a.navigate('recurring');await a.fill('#recurring-form [name="quantity"]',4);await a.fill('#recurring-form [name="channel"]','문자');await a.submit('#recurring-form');
  assert.ok(a.state().orders.some(o=>o.ingredientId==='butter'&&o.status==='scheduled'&&o.quantity===4));
  await a.navigate('production');await a.fill('#period','empty');assert.match(a.find('#view').textContent,/데이터가 없습니다/);await a.click('#view [data-action="upload"]');assert.ok(a.find('#pos-file'));
 }));
@@ -136,7 +120,7 @@ test('UI: malformed CSV and overproduction sales show an error without changing 
 
 test('UI: reset clears in-progress order drafts as well as saved records',()=>using(async a=>{
  await a.navigate('orders');await a.click('[data-select="butter"]');await a.click('[data-action="bulk-order"]');await a.fill('[data-order-qty="butter"]',3);
- await a.click('[data-action="channel-phone"][data-id="butter"]');await a.click('#modal [data-action="close"]');
+ await a.click('[data-action="channel-phone"][data-id="butter"]');await a.click('#modal [data-action="back-to-order"]');await a.click('#modal [data-action="close"]');
  await a.click('[data-action="reset"]');await a.click('[data-action="confirm-reset"]');
  await a.navigate('orders');await a.click('[data-select="butter"]');await a.click('[data-action="bulk-order"]');assert.equal(a.find('[data-order-qty="butter"]').value,'5');
 }));
@@ -145,16 +129,9 @@ test('UI: calendar month navigation and auxiliary detail views open',()=>using(a
  await a.click('[data-action="calendar-next"]');assert.match(a.find('.calendar-head').textContent,/2026년 11월/);
  await a.click('[data-action="calendar-prev"]');await a.click('[data-action="calendar-day"][data-id="30"]:not([disabled])');
  for(const page of ['wasteList','wasteDetail','pattern','compare','results']){await a.navigate(page);assert.ok(!a.text().includes('NaN'));}
- await a.navigate('production');await a.fill('#period','today');assert.match(a.find('.production-table tbody').textContent,/20개/);
+ await a.navigate('production');await a.fill('#period','today');assert.match(a.find('.production-table tbody').textContent,/미입력/);
 }));
 
-test('UI: new order excludes pending receipts so a supplier order can be submitted',()=>using(async a=>{
- await a.navigate('newOrder');await a.fill('#new-order-supplier','A유제품');
- assert.ok(!a.w.document.querySelector('#new-order-form [name="item-milk"]'));
- assert.ok(!a.w.document.querySelector('#new-order-form [name="item-egg"]'));
- await a.submit('#new-order-form');assert.equal(pending(a,'butter').length,1);assert.equal(pending(a,'cream').length,1);
- assert.equal(pending(a,'milk').length,1);assert.equal(pending(a,'egg').length,1);
-}));
 
 test('UI: telephone order shows the design QR card and leaves the checklist unchecked',()=>using(async a=>{
  await a.navigate('orders');await a.click('[data-select="butter"]');await a.click('[data-action="bulk-order"]');
@@ -174,7 +151,7 @@ test('UI: online product preview is a new-tab link specific to each of the eight
   const link=a.find('a.product-preview-link'),url=new URL(link.href);
   assert.equal(url.hostname,'www.coupang.com');assert.ok(url.searchParams.get('q'));assert.equal(link.target,'_blank');
   assert.ok(link.rel.includes('noopener'));assert.ok(link.rel.includes('noreferrer'));assert.ok(!a.w.document.querySelector('.phone-qr-card'));
-  await a.click('#modal [data-action="close"]');await a.click(`[data-select="${item.id}"]`);
+  await a.click('#modal [data-action="back-to-order"]');await a.click('#modal [data-action="close"]');await a.click(`[data-select="${item.id}"]`);
  }
  assert.equal(a.state().orders.length,4);
 }));

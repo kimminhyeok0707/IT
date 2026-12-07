@@ -1,10 +1,11 @@
-import { weeklySalesFor, weeklyProductionFor, weeklyTotals, orderSummary } from './selectors.js';
+import { renderKakaoPreview } from './kakao-preview.js';
+import { weeklySalesFor, weeklyProductionFor, weeklyTotals, orderSummary, hasSalesFor, salesComplete } from './selectors.js';
 import { modernIngredientDetail, modernProductDetail, modernPlanModal } from './modern-modals.js';
-import { modernDashboard, modernOrders, modernInventory, modernProduction, modernWaste, modernNewOrder, modernMobile, modernShell, modernIcon } from './modern.js';
+import { modernDashboard, modernOrders, modernInventory, modernProduction, modernWaste, modernShell, modernIcon } from './modern.js';
 import { modernAux } from './modern-aux.js';
 import './modern.css';
 import { createStore, isExpiring } from './store.js';
-import { DEMO_DATE, weeklySold, previousCosts } from './data.js';
+import { DEMO_DATE, weeklySold, previousCosts, sampleSales } from './data.js';
 import { parseCsv } from './csv.js';
 import { renderPhoneQrCard, coupangProductUrl } from './order-links.js';
 
@@ -16,13 +17,14 @@ const num = value => Number(value).toLocaleString('ko-KR', { maximumFractionDigi
 const won = value => `₩${num(value)}`;
 const quantity = item => `${num(item.stock)}${esc(item.unit)}`;
 const reasonOptions = ['당일 미판매', '품질 저하', '유통기한 초과', '과다 생산'];
-const pageNames = { dashboard: '대시보드', orders: '발주 관리', inventory: '재고 관리', production: '생산 분석', waste: '폐기 분석', mobile: '모바일 폐기 기록', wasteEntry: '마감 폐기 기록', wasteList: '전체 폐기 내역', wasteDetail: '메뉴별 폐기 상세', pattern: '요일·사유별 폐기 분석', compare: '주간 폐기 비용 비교', plan: '다음 생산량 조정', results: '생산량 조정 결과', newOrder: '새 발주 등록', settings: '시연 설정' };
+const pageNames = { dashboard: '대시보드', orders: '발주 관리', inventory: '재고 관리', production: '생산 분석', waste: '폐기 분석', wasteEntry: '마감 폐기 기록', wasteList: '전체 폐기 내역', wasteDetail: '메뉴별 폐기 상세', pattern: '요일·사유별 폐기 분석', compare: '주간 폐기 비용 비교', plan: '다음 생산량 조정', results: '생산량 조정 결과', settings: '시연 설정' };
 Object.assign(pageNames, { tasks: '오늘 확인할 업무', receipts: '입고 · 실사 기록', recurring: '정기 발주 설정', recipes: '메뉴 · 레시피 관리' });
 const menu = [['dashboard', '⌂'], ['orders', '▱'], ['inventory', '◇'], ['production', '▥'], ['waste', '♧']];
 let page = pageNames[location.hash.slice(1)] ? location.hash.slice(1) : 'dashboard';
-let inventoryFilter = 'all', orderFilter = 'all', period = 'week', wasteFilter = 'all';
+let inventoryFilter = 'all', orderFilter = 'all', period = 'today', wasteFilter = 'all';
 let selected = new Set(), channelIds = [], channel = '전화', uploadedRows = [], uploadedName = '';
 let toastTimer;
+let orderFlowIds = [], kakaoReply = 'waiting', kakaoQuantities = {};
 const button = (label, action, id = '', cls = '') => `<button type="button" class="${cls}" data-action="${action}" data-id="${esc(id)}">${label}</button>`;
 const link = (label, target) => `<button type="button" class="text-link" data-page="${target}">${label} ›</button>`;
 const badge = (text, kind = '') => `<span class="badge ${kind}">${text}</span>`;
@@ -47,11 +49,11 @@ function stockBadge(item) {
 function orderBadge(status) {
   return { need: badge('발주 필요', 'danger'), pending: badge('발주 완료 · 입고 대기', 'success'), scheduled: badge('발주 예정 10.30', 'warning'), received: badge('입고 완료', 'success'), enough: badge('충분') }[status];
 }
-function go(target) { if(target==='plan'&&page!=='plan'){nextPlanModal();return;} modal.close(); page=target; location.hash=target; render(); window.scrollTo(0,0); }
+function go(target) { if(target==='plan'&&page!=='plan'){nextPlanModal();return;} modal.close(); page=pageNames[target]?target:'dashboard'; location.hash=page; render(); }
 function notify(message) { const t = document.querySelector('#toast'); t.textContent = message; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3500); }
-function openModal(title, body, wide=false, kind='') {
+function openModal(title, body, wide=false, kind='', dismissAction='close') {
  modal.className=kind==='drawer'?'drawer':wide?'wide':'';
- modal.innerHTML=`<header class="dialog-head"><h2 id="dialog-title">${title}</h2>${button('×','close','','dialog-close')}</header><div class="dialog-content">${body}</div>`;
+ modal.innerHTML=`<header class="dialog-head"><h2 id="dialog-title">${title}</h2>${button('×',dismissAction,'','dialog-close')}</header><div class="dialog-content">${body}</div>`;
  if(!modal.open)modal.showModal();
 }
 
@@ -65,9 +67,9 @@ function orders(s) { return modernOrders(s, modernContext()); }
 function production(s) { return modernProduction(s, modernContext()); }
 function waste(s) { return modernWaste(s, modernContext()); }
 function bars(values, money=false) { const max=Math.max(...values.map(x=>x.value),1);return `<div class="bars">${values.map(v=>`<div><strong>${money?won(v.value):num(v.value)+'개'}</strong><i style="height:${Math.max(v.value/max*140,3)}px"></i><span>${esc(v.label)}</span></div>`).join('')}</div>`; }
-function wasteEntry(s, mobile=false) {
-  const form=`<form id="waste-form"><div class="section-head"><h2>메뉴별 폐기 입력</h2><span>2026.10.29 (목)</span></div><p>오늘 생산·판매 기록을 기준으로 폐기 수량과 사유를 입력하세요.</p><div class="table-scroll"><table><thead><tr><th>메뉴</th><th>생산</th><th>판매</th><th>폐기 수량</th><th>폐기 사유</th><th>폐기 비용</th></tr></thead><tbody>${s.products.map(p=>`<tr><td><strong>${esc(p.name)}</strong></td><td>${p.produced}개</td><td>${p.sold}개</td><td><input class="qty" name="qty-${p.id}" type="number" min="0" max="${p.produced-p.sold}" step="1" value="${todayWaste(s,p.id)}" data-cost="${p.materialCost}" aria-label="${esc(p.name)} 폐기 수량" required></td><td><select name="reason-${p.id}" aria-label="${esc(p.name)} 폐기 사유">${options(reasonOptions,s.waste.find(w=>w.date===DEMO_DATE&&w.productId===p.id)?.reason)}</select></td><td data-row-cost>${won(todayWaste(s,p.id)*p.materialCost)}</td></tr>`).join('')}</tbody></table></div><div class="note">같은 날짜의 마감 기록을 수정해 저장합니다. 이미 생산에 사용한 원재료를 다시 차감하지 않습니다.</div><div class="form-footer"><strong>오늘 폐기 비용 <span data-total-cost>${won(s.waste.filter(w=>w.date===DEMO_DATE).reduce((n,w)=>n+w.quantity*w.unitCost,0))}</span></strong><button class="primary" type="submit">폐기 기록 저장</button></div><p class="form-error" role="alert"></p></form>`;
-  return mobile?`<div class="mobile-shell"><div class="mobile-brand">발주노트 · 뚜래빵 베이커리 본점</div><h2>마감 폐기 기록</h2>${form}</div>`:`<section class="card">${form}</section>`;
+function wasteEntry(s) {
+  const form=`<form id="waste-form"><div class="section-head"><h2>메뉴별 폐기 입력</h2><span>2026.10.29 (목)</span></div><p>오늘 생산·판매 기록을 기준으로 폐기 수량과 사유를 입력하세요.</p><div class="table-scroll"><table><thead><tr><th>메뉴</th><th>생산</th><th>판매</th><th>폐기 수량</th><th>폐기 사유</th><th>폐기 비용</th></tr></thead><tbody>${s.products.map(p=>`<tr><td><strong>${esc(p.name)}</strong></td><td>${p.produced}개</td><td>${hasSalesFor(s,p.id)?p.sold+'개':'미입력'}</td><td><input class="qty" name="qty-${p.id}" type="number" min="0" max="${p.produced-p.sold}" step="1" value="${todayWaste(s,p.id)}" data-cost="${p.materialCost}" aria-label="${esc(p.name)} 폐기 수량" required></td><td><select name="reason-${p.id}" aria-label="${esc(p.name)} 폐기 사유">${options(reasonOptions,s.waste.find(w=>w.date===DEMO_DATE&&w.productId===p.id)?.reason)}</select></td><td data-row-cost>${won(todayWaste(s,p.id)*p.materialCost)}</td></tr>`).join('')}</tbody></table></div><div class="note">같은 날짜의 마감 기록을 수정해 저장합니다. 이미 생산에 사용한 원재료를 다시 차감하지 않습니다.</div><div class="form-footer"><strong>오늘 폐기 비용 <span data-total-cost>${won(s.waste.filter(w=>w.date===DEMO_DATE).reduce((n,w)=>n+w.quantity*w.unitCost,0))}</span></strong><button class="primary" type="submit">폐기 기록 저장</button></div><p class="form-error" role="alert"></p></form>`;
+  return `<section class="card">${form}</section>`;
 }
 function wasteList(s) {
   const rows=s.waste.filter(w=>wasteFilter==='all'||w.productId===wasteFilter);
@@ -82,17 +84,19 @@ function pattern() { return `<div class="stats three">${stat('금요일 평균 �
 function compare(s) { return `<div class="tabs">${link('주간 비용 비교','compare')}${link('생산량 조정 결과','results')}</div><div class="stats three">${stat('지난주 폐기 비용',won(62000))}${stat('이번 주 폐기 비용',won(wasteCost(s)))}${stat('전주 대비',won(wasteCost(s)-62000))}</div><section class="card"><h2>메뉴별 비용 변화</h2><table><thead><tr><th>메뉴</th><th>지난주</th><th>이번 주</th><th>증감</th></tr></thead><tbody>${s.products.map(p=>`<tr><td>${button(esc(p.name),'waste-product',p.id,'row-link')}</td><td>${won(previousCosts[p.id])}</td><td>${won(wasteCost(s,p.id))}</td><td>${won(wasteCost(s,p.id)-previousCosts[p.id])}</td></tr>`).join('')}</tbody></table></section>`; }
 function planPage(s) { const plan=s.plans.find(p=>p.productId==='muffin'&&p.date==='2026-10-30');return `<div class="main-grid"><section class="card"><h2>블루베리머핀 생산 계획</h2><p>최근 금요일 기록을 보고 다음 생산 수량을 정하세요.</p><form id="plan-form"><label>메뉴<input value="블루베리머핀" readonly></label><label>생산일<input type="date" name="date" value="2026-10-30" required></label><label>생산 계획 수량<input type="number" name="quantity" value="${plan?.quantity??20}" min="1" step="1" required></label><div class="note">지난 금요일 생산 24개 → 다음 금요일 계획 <span>${plan?.quantity??20}</span>개</div><button class="primary" type="submit">생산 계획 저장</button><p class="form-error" role="alert"></p></form>${plan?badge('생산 계획 저장 완료','success'):''}</section><section class="card"><h2>최근 금요일 판매·폐기</h2>${bars([{label:'10.09',value:7},{label:'10.16',value:5},{label:'10.23',value:6}])}<p>판매 18–19개 · 평균 폐기 6개</p>${link('금요일 폐기 패턴 다시 보기','pattern')}${link('생산량 조정 결과','results')}</section></div>`; }
 function resultsPage(s) { return `<div class="note">아래 조정 전후 결과는 피그마의 시연용 예시입니다. 계획을 저장했다고 판매 실적이 자동으로 생기지는 않습니다.</div><div class="stats three">${stat('폐기 수량','6개 → 1개','5개 감소')}${stat('폐기 비용','₩12,000 → ₩2,000','₩10,000 감소')}${stat('품절 여부','미발생 → 미발생')}</div><section class="card"><h2>금요일 마감 기록 비교 · 블루베리머핀</h2><table><thead><tr><th>날짜</th><th>생산</th><th>판매</th><th>폐기</th><th>폐기 비용</th></tr></thead><tbody><tr><td>조정 전 · 10.23</td><td>24개</td><td>18개</td><td>6개</td><td>₩12,000</td></tr><tr><td>조정 후 · 10.30 (예시)</td><td>20개</td><td>19개</td><td>1개</td><td>₩2,000</td></tr></tbody></table>${link('저장한 생산 계획 보기','plan')}${link('주간 폐기 비용 비교','compare')}</section>`; }
-function newOrder(s) { return modernNewOrder(s, modernContext()); }
-let calendarDay=29, calendarMonth=10, draftSupplier='B식자재몰', draftExtra=false;
-const orderDraft={};
-function modernContext() { return {orderState,isExpiring,empty,inventoryFilter,orderFilter,period,selected,calendarDay,calendarMonth,draftSupplier,draftExtra,orderDraft}; }
+let calendarDay=29, calendarMonth=10;
+function modernContext() { return {orderState,isExpiring,empty,inventoryFilter,orderFilter,period,selected,calendarDay,calendarMonth}; }
 function render() {
+ const navTop=document.querySelector('.sidebar nav')?.scrollTop??0;
+ const scrollX=window.scrollX??0,scrollY=window.scrollY??0;
  const s=store.getState();
- const section=page.startsWith('waste')||['pattern','compare','plan','results'].includes(page)?'waste':page==='newOrder'?'orders':page;
- const views={dashboard,inventory,orders,production,waste,wasteEntry,wasteList,wasteDetail,pattern,compare,plan:planPage,results:resultsPage,newOrder,mobile:state=>modernMobile(state,modernContext())};
+ const section=page.startsWith('waste')||['pattern','compare','plan','results'].includes(page)?'waste':page;
+ const views={dashboard,inventory,orders,production,waste,wasteEntry,wasteList,wasteDetail,pattern,compare,plan:planPage,results:resultsPage};
  const body=views[page]?views[page](s):modernAux(page,s,modernContext());
  app.innerHTML=modernShell({page,section,state:s,body,names:pageNames,selectedCount:selected.size});
  const select=document.querySelector('#period');if(select)select.value=period;
+ const nav=document.querySelector('.sidebar nav');if(nav)nav.scrollTop=navTop;
+ window.scrollTo(scrollX,scrollY);
 }
 
 function ingredientModal(id) {
@@ -109,7 +113,8 @@ function addIngredientModal() {
 function bulkOrderModal(ids=[...selected]) {
   if(!ids.length)throw new Error('발주할 품목을 먼저 체크해주세요.');
   const s=store.getState(), items=s.ingredients.filter(i=>ids.includes(i.id));
-  openModal('선택 품목 발주', `<p>${items.length}개 품목 · 거래처별 주문을 확인하세요.</p>${items.map(i=>`<section class="order-card"><div class="section-head"><strong>${esc(i.supplier)}</strong>${button('거래처 변경','change-supplier',i.id)}</div><label>${esc(i.name)} 주문 수량 (${esc(i.unit)})<input type="number" data-order-qty="${esc(i.id)}" min="0.001" step="0.001" value="${orderQuantities[i.id]??({butter:5,flour:20,blueberry:2})[i.id]??3}"></label><div class="dialog-actions">${button('전화 발주','channel-phone',i.id)}${button('문자 발주','channel-sms',i.id)}${button('온라인 발주','channel-web',i.id)}</div></section>`).join('')}<p class="muted">입력 수량을 확인한 뒤 품목별 발주 방식을 선택하세요.</p>`,true);
+  orderFlowIds=items.map(i=>i.id);
+  openModal('선택 품목 발주', `<p>${items.length}개 품목 · 거래처별 주문을 확인하세요.</p>${items.map(i=>`<section class="order-card"><div class="section-head"><strong>${esc(i.supplier)}</strong>${button('거래처 변경','change-supplier',i.id)}</div><label>${esc(i.name)} 주문 수량 (${esc(i.unit)})<input type="number" data-order-qty="${esc(i.id)}" min="1" step="1" value="${orderQuantities[i.id]??({butter:5,flour:20,blueberry:2})[i.id]??3}"></label><div class="dialog-actions">${['전화','문자','온라인'].map((method,index)=>button(method+' 발주',['channel-phone','channel-sms','channel-web'][index],i.id,s.orders.find(o=>o.ingredientId===i.id&&o.status==='scheduled')?.channel===method?'primary':'')).join('')}</div></section>`).join('')}<p class="muted">입력 수량을 확인한 뒤 품목별 발주 방식을 선택하세요.</p>`,true);
 }
 let orderQuantities={};
 function captureOrderQuantities(){modal.querySelectorAll('[data-order-qty]').forEach(input=>orderQuantities[input.dataset.orderQty]=Number(input.value));}
@@ -118,7 +123,7 @@ function channelModal(id,type){
  channelIds=[id];channel=type;
  const i=itemById(id),amount=orderQuantities[id]??3;
  const content=type==='전화'?`${renderPhoneQrCard(i.supplier)}<h3>주문 체크리스트</h3>${['품목과 주문 수량 확인','납품일 확인','담당자에게 주문 내용 확인'].map((t,index)=>`<label class="check"><input type="checkbox" name="check-${index}" required>${t}</label>`).join('')}`:`<div class="note purple"><strong>${esc(i.name)}</strong> · 쿠팡 상품 찾기</div><p>주문 수량 ${num(amount)}${esc(i.unit)}</p><a class="product-preview-link" href="${esc(coupangProductUrl(i))}" target="_blank" rel="noopener noreferrer">상품 페이지 미리보기 <span aria-hidden="true">↗</span></a><p>쿠팡의 해당 품목 검색 결과를 새 탭에서 엽니다.</p>`;
- openModal(type+' 발주',`<form id="channel-form"><p><strong>${esc(i.name)} ${num(amount)}${esc(i.unit)}</strong></p>${content}<p>${type==='전화'?'통화 후 아래 확인 항목을 체크해 발주 내역을 등록하세요.':'쿠팡에서 주문을 마친 뒤 완료를 확인해 발주 내역을 등록하세요.'}</p><div class="dialog-actions">${button('취소','close')}<button type="submit" class="primary">${type==='전화'?'전화 주문 확인':'온라인 주문 완료 확인'}</button></div><p class="form-error" role="alert"></p></form>`);
+ openModal(type+' 발주',`<form id="channel-form"><p><strong>${esc(i.name)} ${num(amount)}${esc(i.unit)}</strong></p>${content}<p>${type==='전화'?'통화 후 아래 확인 항목을 체크해 발주 내역을 등록하세요.':'쿠팡에서 주문을 마친 뒤 완료를 확인해 발주 내역을 등록하세요.'}</p><div class="dialog-actions">${button('취소','back-to-order')}<button type="submit" class="primary">${type==='전화'?'전화 주문 확인':'온라인 주문 완료 확인'}</button></div><p class="form-error" role="alert"></p></form>`,false,'','back-to-order');
 }
 function receiveModal() {
   const s=store.getState(), pending=s.orders.filter(o=>o.status==='pending');
@@ -134,7 +139,7 @@ function planModal(id) {
 
 function closingModal() {
   const s=store.getState();
-  openModal('오늘 마감 잔량 입력', `<form id="closing-form"><p>시연에서는 마감 직전 남은 제품을 전부 폐기하는 상황으로 저장합니다.</p><table><thead><tr><th>메뉴</th><th>오늘 생산</th><th>마감 잔량</th></tr></thead><tbody>${s.products.map(p=>`<tr><td>${esc(p.name)}</td><td>${p.produced}개</td><td><input class="qty" name="${p.id}" type="number" min="0" max="${p.produced}" step="1" value="${p.produced-p.sold}" required></td></tr>`).join('')}</tbody></table><div class="note">생산 − 마감 직전 잔량 = 판매. 잔량 전부를 당일 폐기로 기록합니다. 이월·증정은 이 시연 범위에 포함하지 않습니다.</div><div class="dialog-actions">${button('취소','close')}<button class="primary" type="submit">저장하고 마감</button></div><p class="form-error" role="alert"></p></form>`,true);
+  openModal('오늘 마감 잔량 입력', `<form id="closing-form"><p>시연에서는 마감 직전 남은 제품을 전부 폐기하는 상황으로 저장합니다.</p><table><thead><tr><th>메뉴</th><th>오늘 생산</th><th>마감 잔량</th></tr></thead><tbody>${s.products.map(p=>`<tr><td>${esc(p.name)}</td><td>${p.produced}개</td><td><input class="qty" name="${p.id}" type="number" min="0" max="${p.produced}" step="1" value="${hasSalesFor(s,p.id)?p.produced-p.sold:''}" required></td></tr>`).join('')}</tbody></table><div class="note">생산 − 마감 직전 잔량 = 판매. 잔량 전부를 당일 폐기로 기록합니다. 이월·증정은 이 시연 범위에 포함하지 않습니다.</div><div class="dialog-actions">${button('취소','close')}<button class="primary" type="submit">저장하고 마감</button></div><p class="form-error" role="alert"></p></form>`,true);
 }
 function uploadModal() {
   openModal('POS 매출 파일 업로드', `<p>시연용 CSV 형식: <strong>메뉴,판매수량</strong> (오늘 판매 수량)</p><label class="upload-box">CSV 파일 선택<input id="pos-file" type="file" accept=".csv,text/csv"></label><p>UTF-8 CSV · 최대 10MB. 원본 파일은 서버로 전송하지 않습니다.</p><a class="text-link" href="/sample-sales.csv" download>예시 CSV 다운로드</a><div class="dialog-actions">${button('예시 파일로 메뉴 확인','sample-upload','','primary')}</div><p class="form-error" role="alert"></p>`,true);
@@ -155,32 +160,25 @@ let smsScope=null;
 function smsPreview(supplier='B식자재몰',scope=null) {
  smsScope=scope;
  const data=store.getState(),need=data.ingredients.filter(i=>scope?scope.includes(i.id):orderState(data,i)==='need');
- const groups=[...new Set(['B식자재몰','A유제품','C포장재상사',supplier,...need.map(i=>i.supplier)])];
+ const groups=[...new Set([...need.map(i=>i.supplier),supplier])];
  channelIds=need.filter(i=>i.supplier===supplier).map(i=>i.id);channel='문자';
  channelIds.forEach(id=>{orderQuantities[id]??=({butter:5,flour:20,blueberry:2})[id]??3;});
  const message='[발주 요청] 뚜래빵 베이커리 본점입니다.\n내일 오전 배송으로 아래 품목 발주 부탁드립니다.\n\n'+channelIds.map(id=>{const i=itemById(id);return '· '+i.name+' '+orderQuantities[id]+i.unit;}).join('\n')+'\n\n납품 가능일 회신 부탁드립니다. 감사합니다.';
- openModal('문자 발주 미리보기',`<p>부족한 품목과 수량이 채워졌습니다. 확인 후 발송 완료로 체크하세요.</p><div class="sms-tabs">${groups.map(name=>button(name+' · '+need.filter(i=>i.supplier===name).length+'건','sms-supplier',name,name===supplier?'primary':'soft')).join('')}</div><div class="note">받는 거래처　<strong>${esc(supplier)} 담당자</strong>　${badge('예시 연락처','purple')}</div><form id="channel-form"><label>발송 문자 내용 (직접 수정 가능)<textarea class="sms-text" name="message" rows="7" required>${esc(message)}</textarea></label>${button('문구 복사','copy-message','','soft')}<div class="note purple">${badge('반자동 발주','purple')} 발송 완료로 체크하면 입고 대기 상태로 기록합니다. 실제 문자는 전송하지 않습니다.</div><div class="dialog-actions">${button('취소','close')}<button type="submit" class="primary" ${channelIds.length?'':'disabled'}>발송 완료로 체크</button></div><p class="form-error" role="alert"></p></form>`);
+ const back=scope&&orderFlowIds.length?'back-to-order':'close';
+ kakaoReply='waiting';kakaoQuantities={};
+ openModal('문자 발주 미리보기',`<p>거래처와 수량을 확인한 뒤 문구를 복사해 외부 앱에서 발송하세요.</p><div class="sms-tabs">${groups.map(name=>button(name+' · '+need.filter(i=>i.supplier===name).length+'건','sms-supplier',name,name===supplier?'primary':'soft')).join('')}</div><div class="note">받는 거래처　<strong data-sms-supplier>${esc(supplier)}</strong> 담당자　${badge('예시 연락처','purple')}</div><form id="channel-form"><label>발송 문자 내용 (직접 수정 가능)<textarea class="sms-text" name="message" rows="7" required>${esc(message)}</textarea></label>${button('문구 복사','copy-message','','soft')}<p class="form-error" role="alert"></p></form><section id="kakao-preview" class="kakao-preview"></section><div class="note purple">${badge('현재 MVP · 반자동 발주','purple')} 문구 확인·수정 → 문구 복사 → 외부 앱 발송 → 발송 완료로 체크 → 입고 대기 → 물품 도착 후 입고 완료. 이 화면에서 실제 문자·알림톡은 전송하지 않습니다.</div><div class="dialog-actions">${button('취소',back)}<button type="submit" form="channel-form" class="primary" ${channelIds.length?'':'disabled'}>발송 완료로 체크</button></div>`,true,'',back);
+ updateKakaoPreview();
 }
-function recalculateOrder() {
- const inputs=[...document.querySelectorAll('#new-order-form [name^="item-"]')];let total=0;
- const lines=inputs.map(input=>{
-  const id=input.name.slice(5),i=itemById(id),units=Number(input.value),sum=units*Number(input.dataset.price);orderDraft[id]=units;total+=sum;
-  input.closest('tr').querySelector('[data-order-row-total]').textContent=won(sum);
-  return `<div class="summary-row"><span>${esc(i.name)} · ${num(units*Number(input.dataset.pack))}${esc(i.unit)}</span><strong>${won(sum)}</strong></div>`;
- }).join('');
- const arrival=document.querySelector('[data-order-arrival]');const dateInput=document.querySelector('#new-order-form [name="date"]');if(arrival&&dateInput)arrival.textContent=dateInput.value;
- const target=document.querySelector('#order-grand-total');if(target)target.textContent=won(total);
- const summary=document.querySelector('#order-summary-lines');if(summary)summary.innerHTML=lines;
+function updateKakaoPreview() {
+ const target=modal.querySelector('#kakao-preview');
+ if(target)target.innerHTML=renderKakaoPreview({supplier:modal.querySelector('[data-sms-supplier]')?.textContent??'',items:channelIds.map(id=>({...itemById(id),quantity:orderQuantities[id]})),reply:kakaoReply,quantities:kakaoQuantities});
 }
-function recalculateMobile() {
- let qty=0,cost=0;document.querySelectorAll('[data-mobile-cost]').forEach(input=>{qty+=Number(input.value);cost+=Number(input.value)*Number(input.dataset.mobileCost);});
- const summary=document.querySelector('[data-mobile-total]');if(summary)summary.textContent=qty+'개 · '+won(cost);
-}
+
 document.addEventListener('click',async event=>{
  const target=event.target.closest('[data-action]');if(!target)return;const action=target.dataset.action,id=target.dataset.id;
  try{
   if(action==='order-low'){const data=store.getState();selected=new Set(data.ingredients.filter(i=>orderState(data,i)==='need').map(i=>i.id));go('orders');bulkOrderModal();}
-  else if(action==='sms-preview')smsPreview();
+  else if(action==='sms-preview'){orderFlowIds=[];smsPreview();}
   else if(action==='sms-supplier')smsPreview(id,smsScope);
   else if(action==='copy-message'){
    const text=modal.querySelector('textarea[name="message"]')?.value??'';
@@ -188,28 +186,32 @@ document.addEventListener('click',async event=>{
   }
   else if(action==='next-plan')nextPlanModal();
   else if(action==='notifications')openModal('오늘 알림',`<div class="note">${badge('유통기한 임박','warning')} 생크림 3L · 10월 31일까지</div><div class="note">${badge('발주 필요','danger')} 버터 · 강력분 · 블루베리</div>${link('재고 확인하기','inventory')}`);
-  else if(action==='new-order-add'){if(draftSupplier==='B식자재몰'){draftExtra=true;render();recalculateOrder();}else notify('현재 거래처의 취급 품목이 모두 표시되어 있습니다.');}
-  else if(action==='step-order'||action==='step-order-plus'){
-   const input=document.querySelector(`[name="item-${id}"]`);input.value=Math.max(0,Number(input.value)+(action==='step-order-plus'?1:-1));recalculateOrder();
+  else if(action==='back-to-order')bulkOrderModal(orderFlowIds);
+  else if(action==='scheduled-order'){
+   const order=store.getState().orders.find(o=>o.ingredientId===id&&o.status==='scheduled');
+   if(!order)throw new Error('발주 예정 품목을 찾지 못했습니다.');
+   orderQuantities[id]=order.quantity;selected=new Set([id]);go('orders');bulkOrderModal([id]);
   }
-  else if(action==='step-waste'||action==='step-waste-plus'){
-   const input=document.querySelector(`[name="qty-${id}"]`),p=productById(id);input.value=Math.max(0,Math.min(p.produced-p.sold,Number(input.value)+(action==='step-waste-plus'?1:-1)));recalculateMobile();
+  else if(action.startsWith('kakao-')){
+   kakaoReply=({'kakao-open':'opened','kakao-confirm':'confirmed','kakao-change':'editing','kakao-unavailable':'unavailable','kakao-reset':'waiting'})[action]??'waiting';updateKakaoPreview();
   }
   else if(action==='calendar-day'){calendarDay=Number(id);render();}
   else if(action==='calendar-prev'||action==='calendar-next'){calendarMonth=Math.max(1,Math.min(12,calendarMonth+(action==='calendar-next'?1:-1)));calendarDay=1;render();}
  }catch(error){notify(error.message);}
 });
-document.addEventListener('change',event=>{if(event.target.id==='new-order-supplier'){draftSupplier=event.target.value;draftExtra=false;render();recalculateOrder();}});
 document.addEventListener('input',event=>{
- if(event.target.matches('#new-order-form [name^="item-"], #new-order-form [name="date"]'))recalculateOrder();
- if(event.target.matches('[data-mobile-cost]'))recalculateMobile();
  if(event.target.closest('#weekly-plan-form')){const total=[...modal.querySelectorAll('#weekly-plan-form input[type="number"]')].reduce((a,i)=>a+Number(i.value),0);const el=modal.querySelector('[data-plan-total]');if(el)el.textContent=total+'개';}
 });
+
 document.addEventListener('submit',event=>{
- const form=event.target;if(!['mobile-waste-form','recurring-form'].includes(form.id))return;event.preventDefault();const fd=new FormData(form);
+ const form=event.target;if(!['recurring-form','kakao-change-form'].includes(form.id))return;event.preventDefault();const fd=new FormData(form);
  try{
-  if(form.id==='mobile-waste-form'){store.saveWasteBatch(store.getState().products.map(p=>({productId:p.id,quantity:Number(fd.get('qty-'+p.id)),reason:String(fd.get('reason'))})));notify('마감 폐기 기록을 저장했습니다.');render();}
-  else{store.scheduleOrder(fd.get('ingredientId'),Number(fd.get('quantity')),fd.get('date'));notify('발주 예정 품목을 저장했습니다.');render();}
+  if(form.id==='recurring-form'){store.scheduleOrder(fd.get('ingredientId'),Number(fd.get('quantity')),fd.get('date'),fd.get('channel'));notify('발주 방식과 예정 품목을 저장했습니다.');render();}
+  else{
+   const values=Object.fromEntries([...fd.entries()].map(([id,value])=>[id,Number(value)]));
+   if(Object.values(values).some(n=>!Number.isInteger(n)||n<1))throw new Error('변경 수량은 1 이상의 정수로 입력해주세요.');
+   kakaoQuantities=values;kakaoReply='changed';updateKakaoPreview();
+  }
  }catch(error){form.querySelector('.form-error').textContent=error.message;}
 });
 
@@ -236,13 +238,13 @@ document.addEventListener('click', event=>{
     else if(action==='production-plan')planModal(id);
     else if(action==='closing')closingModal();
     else if(action==='upload')uploadModal();
-    else if(action==='sample-upload'){uploadedName='sample-sales.csv';uploadedRows=store.getState().products.map(p=>({name:p.name,quantity:p.sold}));matchModal();}
+    else if(action==='sample-upload'){uploadedName='sample-sales.csv';uploadedRows=store.getState().products.map(p=>({name:p.name,quantity:sampleSales[p.id]??0}));matchModal();}
     else if(action==='waste-product'){wasteProduct=id;go('wasteDetail');}
     else if(action==='edit-waste')editWasteModal(id);
     else if(action==='supplier')openModal(`${esc(id)} · 거래처 바로가기`,`<p>품목을 선택한 뒤 전화·문자·온라인 발주 화면으로 이동할 수 있습니다.</p><p>실제 거래처에 접속하지 않는 시연 화면입니다.</p>${button('발주 관리로 이동','goto-orders','','primary')}`);
     else if(action==='goto-orders')go('orders');
     else if(action==='reset')openModal('시연 초기화','<p>발주·입고·폐기·생산 계획·업로드 기록을 처음 예시 데이터로 되돌립니다.</p><div class="dialog-actions">'+button('취소','close')+button('처음 데이터로 복원','confirm-reset','','primary')+'</div>');
-    else if(action==='confirm-reset'){orderQuantities={};uploadedRows=[];uploadedName='';smsScope=null;wasteProduct='muffin';wasteFilter='all';calendarDay=29;calendarMonth=10;draftSupplier='B식자재몰';draftExtra=false;for(const k in orderDraft)delete orderDraft[k];store.reset();selected.clear();inventoryFilter='all';orderFilter='all';period='week';go('dashboard');notify('처음 예시 데이터로 복원했습니다.');}
+    else if(action==='confirm-reset'){orderQuantities={};uploadedRows=[];uploadedName='';smsScope=null;wasteProduct='muffin';wasteFilter='all';calendarDay=29;calendarMonth=10;orderFlowIds=[];kakaoReply='waiting';kakaoQuantities={};store.reset();selected.clear();inventoryFilter='all';orderFilter='all';period='today';go('dashboard');notify('처음 예시 데이터로 복원했습니다.');}
   }catch(error){notify(error.message);}
 });
 document.addEventListener('change',async event=>{
@@ -273,7 +275,8 @@ document.addEventListener('input',event=>{
   }
 });
 document.addEventListener('submit',event=>{
-  event.preventDefault();const form=event.target,fd=new FormData(form),s=store.getState();
+  const form=event.target;if(['recurring-form','kakao-change-form'].includes(form.id))return;
+  event.preventDefault();const fd=new FormData(form),s=store.getState();
   try {
     let nextPage=null,message='저장했습니다.';
     if(form.id==='stock-form')store.updateStock(form.dataset.id,Number(fd.get('stock')));
@@ -281,16 +284,11 @@ document.addEventListener('submit',event=>{
     else if(form.id==='supplier-form'){store.updateSupplier(form.dataset.id,fd.get('supplier'));bulkOrderModal([...selected]);notify('거래처를 변경했습니다.');return;}
     else if(form.id==='channel-form'){
       store.placeOrders(channelIds.map(id=>({ingredientId:id,quantity:orderQuantities[id]??3})),channel);channelIds.forEach(id=>selected.delete(id));
-      modal.close();render();openModal('발주 완료',`<p>${esc(channel)} 발주를 시연용으로 기록했습니다.</p><p>재고는 실제 입고 확인 후 증가합니다.</p>${button('다른 선택 품목 계속 발주','bulk-order','','soft')}${link('입고 확인하러 가기','inventory')}`);return;
+      modal.close();render();openModal('발주 완료',`<p>${esc(channel)} 발주를 시연용으로 기록했습니다.</p><p>재고는 실제 입고 확인 후 증가합니다.</p>${link('입고 확인하러 가기','inventory')}`);return;
     }
     else if(form.id==='receive-form'){
       const ids=fd.getAll('order');store.receiveOrders(ids);modal.close();render();openModal('입고 완료',`<p>${ids.length}개 품목의 재고에 입고 수량을 반영했습니다.</p>${button('재고 확인','close','','primary')}`);return;
     }
-    else if(form.id==='new-order-form'){
- const rows=[...form.querySelectorAll('[name^="item-"]')].map(input=>({ingredientId:input.name.slice(5),quantity:Number(input.value)*Number(input.dataset.pack)})).filter(row=>row.quantity>0);
- if(!rows.length)throw new Error('한 개 이상의 품목 수량을 입력해주세요.');
- store.placeOrders(rows,'온라인',{memo:String(fd.get('memo')??''),date:String(fd.get('date')??DEMO_DATE)});nextPage='orders';
-} 
     else if(form.id==='waste-form'){store.saveWasteBatch(s.products.map(p=>({productId:p.id,quantity:Number(fd.get('qty-'+p.id)),reason:fd.get('reason-'+p.id)})));nextPage='wasteList';message='폐기 기록이 저장됐어요.';}
     else if(form.id==='edit-waste-form')store.editWaste(form.dataset.id,Number(fd.get('quantity')),fd.get('reason'));
     else if(form.id==='plan-form'){store.savePlan('muffin',Number(fd.get('quantity')),fd.get('date'));message='생산 계획을 저장했습니다. 대시보드에서도 확인할 수 있습니다.';}

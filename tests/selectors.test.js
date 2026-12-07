@@ -5,12 +5,12 @@ import { weeklyTotals, weeklySalesFor, weeklyProductionFor, orderSummary } from 
 const store=()=>createStore({getItem:()=>null,setItem(){}});
 
 test('weekly totals follow closing and POS edits without changing production',()=>{
- const s=store();const initial=weeklyTotals(s.getState());assert.equal(initial.sales,870);assert.equal(initial.produced,892);
+ const s=store();const initial=weeklyTotals(s.getState());assert.equal(initial.sales,758);assert.equal(initial.produced,892);
  s.saveClosing([{productId:'muffin',remaining:3}]);
  assert.equal(weeklySalesFor(s.getState(),'muffin'),139);assert.equal(weeklyProductionFor(s.getState(),'muffin'),151);
- assert.equal(weeklyTotals(s.getState()).revenue,initial.revenue-4000);
+ assert.equal(weeklyTotals(s.getState()).revenue,initial.revenue+76000);
  s.importSales([{productId:'muffin',quantity:18}],'sales.csv');
- assert.equal(weeklyTotals(s.getState()).sales,868);assert.equal(weeklyTotals(s.getState()).produced,892);
+ assert.equal(weeklyTotals(s.getState()).sales,776);assert.equal(weeklyTotals(s.getState()).produced,892);
 });
 
 test('dashboard order summary counts each ingredient once after reordering',()=>{

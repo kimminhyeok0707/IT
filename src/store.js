@@ -13,7 +13,7 @@ function validateState(s) {
   const products = new Set(s.products.map(x => x.id));
   return ingredients.size === s.ingredients.length && products.size === s.products.length &&
     s.ingredients.every(x => string(x.id) && string(x.name) && string(x.unit) && string(x.supplier) && string(x.expires) && typeof x.usage === 'string' && finite(x.stock) && finite(x.minimum)) &&
-    s.products.every(x => string(x.id) && string(x.name) && Number.isInteger(x.produced) && finite(x.produced) && Number.isInteger(x.sold) && finite(x.sold) && x.sold <= x.produced && finite(x.price) && finite(x.materialCost)) &&
+    s.products.every(x => string(x.id) && string(x.name) && Number.isInteger(x.produced) && finite(x.produced) && typeof x.salesRecorded === 'boolean' && Number.isInteger(x.sold) && finite(x.sold) && x.sold <= x.produced && finite(x.price) && finite(x.materialCost)) &&
     Array.isArray(s.plans) && s.plans.every(p => products.has(p.productId) && Number.isInteger(p.quantity) && finite(p.quantity, true) && /^\d{4}-\d{2}-\d{2}$/.test(p.date)) && Array.isArray(s.posImports) &&
     s.orders.every(x => string(x.id) && ingredients.has(x.ingredientId) && finite(x.quantity, true) && ['pending', 'scheduled', 'received'].includes(x.status) && string(x.date)) &&
     new Set(s.orders.map(x => x.id)).size === s.orders.length &&
@@ -27,6 +27,17 @@ export function createStore(storage) {
     const saved = storage.getItem(STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
+      // Older demos prefilled today's sales. Keep user-entered imports/closings,
+      // but migrate untouched sample sales to an explicit unrecorded state.
+      if (Array.isArray(parsed?.products)) {
+        const recorded = Boolean(parsed.closing || parsed.posImports?.length);
+        for (const p of parsed.products) {
+          if (p.salesRecorded === undefined) {
+            p.salesRecorded = recorded;
+            if (!recorded) p.sold = 0;
+          }
+        }
+      }
       if (!validateState(parsed)) throw new Error('invalid data');
       state = parsed;
     }
@@ -78,17 +89,19 @@ export function createStore(storage) {
         requireNumber(row.quantity, true);
         if (round(row.quantity) <= 0 || !next.ingredients.some(i => i.id === row.ingredientId)) throw new Error('발주 수량은 0.001 이상이어야 합니다.');
         if (next.orders.some(o => o.ingredientId === row.ingredientId && o.status === 'pending')) throw new Error('선택한 품목 중 이미 입고 대기 중인 발주가 있습니다.');
+        next.orders = next.orders.filter(o => !(o.ingredientId === row.ingredientId && o.status === 'scheduled'));
         next.orders.unshift({ id: uid(), ingredientId: row.ingredientId, quantity: round(row.quantity), status: 'pending', date: DEMO_DATE, arrivalDate: details.date || '2026-10-30', memo: String(details.memo || ''), channel });
       }
       commit(next);
     },
-    scheduleOrder(ingredientId, quantity, date) {
+    scheduleOrder(ingredientId, quantity, date, channel = '문자') {
       requireNumber(quantity, true);
+      if (!['전화', '문자', '온라인'].includes(channel)) throw new Error('발주 방식을 선택해주세요.');
       if (round(quantity) <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !state.ingredients.some(i => i.id === ingredientId)) throw new Error('품목과 발주 예정일·수량을 확인해주세요.');
       const next = structuredClone(state);
       if (next.orders.some(o => o.ingredientId === ingredientId && o.status === 'pending')) throw new Error('입고 대기 중인 품목은 먼저 입고를 확인해주세요.');
       next.orders = next.orders.filter(o => !(o.ingredientId === ingredientId && o.status === 'scheduled'));
-      next.orders.unshift({ id: uid(), ingredientId, quantity: round(quantity), date, status: 'scheduled', channel: '정기 발주' });
+      next.orders.unshift({ id: uid(), ingredientId, quantity: round(quantity), date, status: 'scheduled', channel });
       commit(next);
     },
     updateSupplier(id, name) {
@@ -165,6 +178,7 @@ export function createStore(storage) {
         if (!p || !Number.isInteger(row.remaining) || !finite(row.remaining) || row.remaining > p.produced) throw new Error('마감 잔량을 확인해주세요.');
         // 마감 직전 남은 수량을 전부 폐기하는 시연 시나리오입니다.
         p.sold = p.produced - row.remaining;
+        p.salesRecorded = true;
         next.waste = next.waste.filter(w => !(w.date === DEMO_DATE && w.productId === p.id));
         if (row.remaining) next.waste.unshift({ id: uid(), productId: p.id, quantity: row.remaining, unitCost: p.materialCost, date: DEMO_DATE, reason: '당일 미판매' });
       }
@@ -177,6 +191,7 @@ export function createStore(storage) {
         const waste = next.waste.filter(w => w.date === DEMO_DATE && w.productId === row.productId).reduce((n,w)=>n+w.quantity,0);
         if (!p || !Number.isInteger(row.quantity) || !finite(row.quantity) || row.quantity + waste > p.produced) throw new Error('판매 수량은 오늘 생산량에서 폐기 수량을 뺀 수량 이하여야 합니다.');
         p.sold = row.quantity;
+        p.salesRecorded = true;
       }
       next.posImports.unshift({ filename, date: DEMO_DATE, rows: rows.length }); commit(next);
     }

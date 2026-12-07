@@ -40,6 +40,7 @@ test('reject negative and non-finite stock and order quantities',()=>{
 });
 test('waste edits and daily replacement keep costs consistent without double counting',()=>{
   const s=createStore(memory());const beforeStock=butter(s);
+  s.importSales([{productId:'muffin',quantity:20}],'sales.csv');
   const rows=s.getState().products.map(p=>({productId:p.id,quantity:p.id==='muffin'?1:0,reason:'당일 미판매'}));
   s.saveWasteBatch(rows);s.saveWasteBatch(rows);
   assert.equal(s.getState().waste.filter(w=>w.date==='2026-10-29').length,1);
