@@ -14,11 +14,11 @@ export const initialData = {
     { id: 'cream', name: '생크림', stock: 3, minimum: 2, unit: 'L', supplier: 'A유제품', expires: '2026-10-31', usage: '생크림 케이크' }
   ],
   products: [
-    { id: 'croissant', name: '크루아상', produced: 40, sold: 40, price: 3800, materialCost: 2000 },
-    { id: 'saltbread', name: '소금빵', produced: 34, sold: 34, price: 2500, materialCost: 700 },
-    { id: 'muffin', name: '블루베리머핀', produced: 22, sold: 20, price: 4000, materialCost: 2000 },
-    { id: 'cookie', name: '초코쿠키', produced: 9, sold: 9, price: 3000, materialCost: 1000 },
-    { id: 'cake', name: '생크림 케이크', produced: 9, sold: 9, price: 5000, materialCost: 3000 }
+    { id: 'croissant', name: '크루아상', produced: 40, sold: 0, salesRecorded: false, price: 3800, materialCost: 2000 },
+    { id: 'saltbread', name: '소금빵', produced: 34, sold: 0, salesRecorded: false, price: 2500, materialCost: 700 },
+    { id: 'muffin', name: '블루베리머핀', produced: 22, sold: 0, salesRecorded: false, price: 4000, materialCost: 2000 },
+    { id: 'cookie', name: '초코쿠키', produced: 9, sold: 0, salesRecorded: false, price: 3000, materialCost: 1000 },
+    { id: 'cake', name: '생크림 케이크', produced: 9, sold: 0, salesRecorded: false, price: 5000, materialCost: 3000 }
   ],
   orders: [
     { id: 'scheduled-sugar', ingredientId: 'sugar', quantity: 3, status: 'scheduled', date: '2026-10-30', channel: '온라인' },
@@ -39,6 +39,7 @@ export const initialData = {
     { id: 'w9', productId: 'muffin', quantity: 6, unitCost: 2000, reason: '당일 미판매', date: '2026-10-23' }
   ]
 };
+export const sampleSales = { croissant: 40, saltbread: 34, muffin: 20, cookie: 9, cake: 9 };
 export const weeklySold = { croissant: 316, saltbread: 258, muffin: 140, cookie: 84, cake: 72 };
 export const previousCosts = { croissant: 14000, saltbread: 0, muffin: 32000, cookie: 10000, cake: 6000 };
 export const cloneInitialData = () => structuredClone(initialData);
